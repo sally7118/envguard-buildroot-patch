@@ -1,0 +1,350 @@
+diff --git b/board/envguard/busybox.fragment b/board/envguard/busybox.fragment
+new file mode 100644
+index 0000000..e2de739
+--- /dev/null
++++ b/board/envguard/busybox.fragment
+@@ -0,0 +1,2 @@
++CONFIG_CROND=y
++CONFIG_CRONTAB=y
+diff --git b/board/envguard/cmdline_5.txt b/board/envguard/cmdline_5.txt
+new file mode 100644
+index 0000000..155a546
+--- /dev/null
++++ b/board/envguard/cmdline_5.txt
+@@ -0,0 +1 @@
++root=/dev/mmcblk0p2 rootwait console=tty1 console=ttyAMA0,115200
+diff --git b/board/envguard/config_5.txt b/board/envguard/config_5.txt
+new file mode 100644
+index 0000000..57e13d7
+--- /dev/null
++++ b/board/envguard/config_5.txt
+@@ -0,0 +1,22 @@
++# Please note that this is only a sample, we recommend you to change it to fit
++# your needs.
++# You should override this file using BR2_PACKAGE_RPI_FIRMWARE_CONFIG_FILE.
++# See http://buildroot.org/manual.html#rootfs-custom
++# and http://elinux.org/RPiconfig for a description of config.txt syntax
++
++kernel=Image
++
++# To use an external initramfs file
++#initramfs rootfs.cpio.gz
++
++# Disable overscan assuming the display supports displaying the full resolution
++# If the text shown on the screen disappears off the edge, comment this out
++disable_overscan=1
++
++# EnvGuard: enable I2C1 on header pins 3 (SDA) and 5 (SCL) -> /dev/i2c-1
++dtparam=i2c_arm=on
++
++# EnvGuard: UART0 on header pins 8 (TXD, GPIO14) and 10 (RXD, GPIO15) -> /dev/ttyAMA0
++# serial console for a 3.3V USB-TTL cable (GND pin 6), see cmdline_5.txt
++dtparam=uart0=on
++enable_rp1_uart=1
+diff --git b/board/envguard/linux.fragment b/board/envguard/linux.fragment
+new file mode 100644
+index 0000000..8d73d1c
+--- /dev/null
++++ b/board/envguard/linux.fragment
+@@ -0,0 +1,11 @@
++# EnvGuard additions to bcm2712_defconfig (built in, because the Buildroot
++# image has no udev/mdev that would load modules automatically)
++CONFIG_I2C=y
++CONFIG_I2C_CHARDEV=y
++# RP1 I2C controllers (I2C1 on header pins 3/5) are Synopsys DesignWare
++CONFIG_I2C_DESIGNWARE_CORE=y
++CONFIG_I2C_DESIGNWARE_PLATFORM=y
++CONFIG_GPIO_CDEV=y
++CONFIG_UNIX=y
++CONFIG_NFS_FS=y
++CONFIG_NFS_V3=y
+diff --git b/board/envguard/post-build.sh b/board/envguard/post-build.sh
+new file mode 100755
+index 0000000..e1ee6f2
+--- /dev/null
++++ b/board/envguard/post-build.sh
+@@ -0,0 +1,5 @@
++#!/bin/sh
++# EnvGuard post-build script (runs after board/raspberrypi5/post-build.sh).
++# git keeps only 644/755, but monit refuses a control file wider than 0600.
++TARGET=${TARGET_DIR:-$1}
++chmod 0600 "$TARGET/etc/monitrc"
+diff --git b/board/envguard/rootfs_overlay/etc/chrony.conf b/board/envguard/rootfs_overlay/etc/chrony.conf
+new file mode 100644
+index 0000000..8330d3d
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/chrony.conf
+@@ -0,0 +1,9 @@
++# /etc/chrony.conf - EnvGuard target (Raspberry Pi 5)
++# The Pi has no internet and no RTC battery: the development PC (192.168.50.1),
++# which is synchronised over its NAT/internet link, is the only time source.
++server 192.168.50.1 iburst minpoll 4 maxpoll 6
++
++# Step the clock on any offset > 1 s, at any time (boot starts in 1970).
++makestep 1 -1
++
++driftfile /var/lib/chrony/drift
+diff --git b/board/envguard/rootfs_overlay/etc/cron/crontabs/root b/board/envguard/rootfs_overlay/etc/cron/crontabs/root
+new file mode 100644
+index 0000000..e85eda7
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/cron/crontabs/root
+@@ -0,0 +1,2 @@
++# BusyBox crond: check the logs every minute (logrotate only rotates files > 100k)
++* * * * * /usr/sbin/logrotate -s /var/lib/logrotate.status /etc/logrotate.conf
+diff --git b/board/envguard/rootfs_overlay/etc/init.d/S90envguard b/board/envguard/rootfs_overlay/etc/init.d/S90envguard
+new file mode 100755
+index 0000000..045b225
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/init.d/S90envguard
+@@ -0,0 +1,28 @@
++#!/bin/sh
++# EnvGuard: starts envmond (and crond, if S50crond has not started it already).
++# crond reads /etc/cron/crontabs/root (BusyBox CONFIG_FEATURE_CROND_DIR=/etc/cron) -> logrotate.
++# rsyslogd is started earlier by /etc/init.d/S01rsyslogd (rsyslog package).
++# chronyd is started earlier by /etc/init.d/S49chronyd and takes the time from the PC (192.168.50.1).
++DAEMON=/usr/bin/envmond
++PIDFILE=/var/run/envmond.pid
++ARGS="-t 35 -H 2 -n 2 -P"       # threshold 35 C, hysteresis 2 C, 2 samples to confirm, -P: flame module is active-high (KY-026 tested)
++
++case "$1" in
++  start)
++    mkdir -p /var/lib
++    if command -v crond >/dev/null 2>&1 && ! pidof crond >/dev/null; then
++        crond                       # BusyBox default dir: /etc/cron/crontabs
++    fi
++    # wait up to 20 s for chronyd to set the clock, so the first events carry the right time;
++    # if the PC does not answer, start anyway (envmond's timers use CLOCK_MONOTONIC)
++    if command -v chronyc >/dev/null 2>&1; then
++        chronyc waitsync 20 0 0 1 >/dev/null 2>&1 || echo "envguard: clock not synchronised, starting anyway"
++    fi
++    start-stop-daemon -S -b -m -p $PIDFILE -x $DAEMON -- $ARGS
++    ;;
++  stop)
++    start-stop-daemon -K -p $PIDFILE
++    ;;
++  restart) "$0" stop; sleep 1; "$0" start ;;
++  *) echo "usage: $0 {start|stop|restart}"; exit 1 ;;
++esac
+diff --git b/board/envguard/rootfs_overlay/etc/init.d/S95monit b/board/envguard/rootfs_overlay/etc/init.d/S95monit
+new file mode 100755
+index 0000000..7aac642
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/init.d/S95monit
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# EnvGuard: starts monit, which watches envmond (see /etc/monitrc).
++# Runs after S90envguard, so envmond is already up when monit starts checking.
++case "$1" in
++  start)
++    printf "Starting monit: "
++    /usr/bin/monit -c /etc/monitrc && echo "OK" || echo "FAIL"
++    ;;
++  stop)
++    printf "Stopping monit: "
++    /usr/bin/monit -c /etc/monitrc quit && echo "OK" || echo "FAIL"
++    ;;
++  restart) "$0" stop; sleep 1; "$0" start ;;
++  *) echo "usage: $0 {start|stop|restart}"; exit 1 ;;
++esac
+diff --git b/board/envguard/rootfs_overlay/etc/logrotate.conf b/board/envguard/rootfs_overlay/etc/logrotate.conf
+new file mode 100644
+index 0000000..31f4452
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/logrotate.conf
+@@ -0,0 +1,3 @@
++# /etc/logrotate.conf - EnvGuard target
++compress
++include /etc/logrotate.d
+diff --git b/board/envguard/rootfs_overlay/etc/logrotate.d/envguard b/board/envguard/rootfs_overlay/etc/logrotate.d/envguard
+new file mode 100644
+index 0000000..69be0c6
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/logrotate.d/envguard
+@@ -0,0 +1,14 @@
++# /var/log is in RAM (tmpfs) on Buildroot: keep it small.
++# /var/log -> /tmp is world-writable (1777), so logrotate needs "su" or it skips the files.
++/var/log/envguard.log /var/log/messages {
++    su root root
++    size 100k
++    rotate 4
++    compress
++    missingok
++    notifempty
++    sharedscripts
++    postrotate
++        kill -HUP $(cat /var/run/rsyslogd.pid 2>/dev/null) 2>/dev/null || true
++    endscript
++}
+diff --git b/board/envguard/rootfs_overlay/etc/monitrc b/board/envguard/rootfs_overlay/etc/monitrc
+new file mode 100644
+index 0000000..46d1eb8
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/monitrc
+@@ -0,0 +1,16 @@
++# /etc/monitrc - EnvGuard: monit watches envmond and starts it again if it dies.
++# Must be mode 0600 (monit refuses a wider control file): set by board/envguard/post-build.sh.
++set daemon 5                        # check every 5 s
++    with start delay 10             # first check 10 s after monit starts (S95, after S90 has started envmond)
++set log syslog                      # monit messages -> /var/log/messages (not forwarded to the PC)
++set pidfile   /var/run/monit.pid
++set idfile    /var/lib/monit.id
++set statefile /var/lib/monit.state
++set httpd port 2812 and use address localhost   # local only: needed by "monit status" / "monit summary"
++    allow localhost
++
++check process envmond with pidfile /var/run/envmond.pid
++    start program = "/etc/init.d/S90envguard start" with timeout 40 seconds
++    stop program  = "/etc/init.d/S90envguard stop"
++    # envmond exits at once if it cannot get its GPIO lines: do not restart it forever
++    if 5 restarts within 5 cycles then unmonitor
+diff --git b/board/envguard/rootfs_overlay/etc/network/interfaces b/board/envguard/rootfs_overlay/etc/network/interfaces
+new file mode 100644
+index 0000000..b75d2b5
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/network/interfaces
+@@ -0,0 +1,10 @@
++# EnvGuard: direct Ethernet cable Pi <-> development PC (own subnet, no gateway)
++#   Pi  192.168.50.2   (this file)
++#   PC  192.168.50.1   (rsyslog receiver, see etc/rsyslog.conf)
++auto lo
++iface lo inet loopback
++
++auto eth0
++iface eth0 inet static
++    address 192.168.50.2
++    netmask 255.255.255.0
+diff --git b/board/envguard/rootfs_overlay/etc/rsyslog.conf b/board/envguard/rootfs_overlay/etc/rsyslog.conf
+new file mode 100644
+index 0000000..3571a66
+--- /dev/null
++++ b/board/envguard/rootfs_overlay/etc/rsyslog.conf
+@@ -0,0 +1,19 @@
++# /etc/rsyslog.conf - EnvGuard target (Raspberry Pi 5)
++module(load="imuxsock")      # receives syslog() calls on the Unix socket /dev/log
++module(load="imklog")        # kernel messages (optional)
++
++# envmond events: local copy + forwarding to the development PC over a TCP socket.
++# The in-memory queue keeps up to 50000 messages while the PC is unreachable
++# (10000 was too small: the 10000-line NFR-06 test plus one SAMPLE overflowed it and the newest line was dropped).
++if $programname == "envmond" then {
++    action(type="omfile" file="/var/log/envguard.log")
++    # RSYSLOG_ForwardFormat: RFC 3339 timestamp with microseconds, taken from the Pi's clock
++    action(type="omfwd" target="192.168.50.1" port="514" protocol="tcp"
++           template="RSYSLOG_ForwardFormat"
++           queue.type="LinkedList" queue.size="50000"
++           action.resumeRetryCount="-1")
++    stop
++}
++
++# everything else
++*.*    action(type="omfile" file="/var/log/messages")
+diff --git b/configs/envguard_rpi5_defconfig b/configs/envguard_rpi5_defconfig
+new file mode 100644
+index 0000000..fb5dd36
+--- /dev/null
++++ b/configs/envguard_rpi5_defconfig
+@@ -0,0 +1,46 @@
++BR2_aarch64=y
++BR2_cortex_a76=y
++BR2_KERNEL_HEADERS_6_12=y
++BR2_GCC_VERSION_14_X=y
++BR2_TOOLCHAIN_BUILDROOT_CXX=y
++BR2_GLOBAL_PATCH_DIR="board/raspberrypi/patches"
++BR2_DOWNLOAD_FORCE_CHECK_HASHES=y
++BR2_TARGET_GENERIC_HOSTNAME="envguard"
++BR2_TARGET_GENERIC_ISSUE="Welcome to EnvGuard"
++BR2_TARGET_GENERIC_ROOT_PASSWD="envguard"
++BR2_ROOTFS_OVERLAY="board/envguard/rootfs_overlay"
++BR2_ROOTFS_POST_BUILD_SCRIPT="board/raspberrypi5/post-build.sh board/envguard/post-build.sh"
++BR2_ROOTFS_POST_IMAGE_SCRIPT="board/raspberrypi5/post-image.sh"
++BR2_LINUX_KERNEL=y
++BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
++BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,raspberrypi,linux,21b410140c47ffab5668399f6f143c7d7b935c8b)/linux-21b410140c47ffab5668399f6f143c7d7b935c8b.tar.gz"
++BR2_LINUX_KERNEL_DEFCONFIG="bcm2712"
++BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="board/raspberrypi/linux-4k-page-size.fragment board/envguard/linux.fragment"
++BR2_LINUX_KERNEL_DTS_SUPPORT=y
++BR2_LINUX_KERNEL_INTREE_DTS_NAME="broadcom/bcm2712-rpi-5-b broadcom/bcm2712d0-rpi-5-b broadcom/bcm2712-rpi-500"
++BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
++BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="board/envguard/busybox.fragment"
++BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
++BR2_PACKAGE_XZ=y
++BR2_PACKAGE_NFS_UTILS=y
++BR2_PACKAGE_RPI_FIRMWARE=y
++BR2_PACKAGE_RPI_FIRMWARE_CONFIG_FILE="board/envguard/config_5.txt"
++BR2_PACKAGE_RPI_FIRMWARE_CMDLINE_FILE="board/envguard/cmdline_5.txt"
++BR2_PACKAGE_I2C_TOOLS=y
++BR2_PACKAGE_LIBGPIOD2_TOOLS=y
++BR2_PACKAGE_CHRONY=y
++BR2_PACKAGE_DROPBEAR=y
++BR2_PACKAGE_LOGROTATE=y
++BR2_PACKAGE_KMOD=y
++BR2_PACKAGE_KMOD_TOOLS=y
++BR2_PACKAGE_MONIT=y
++BR2_PACKAGE_RSYSLOG=y
++BR2_TARGET_ROOTFS_EXT2=y
++BR2_TARGET_ROOTFS_EXT2_4=y
++BR2_TARGET_ROOTFS_EXT2_SIZE="256M"
++# BR2_TARGET_ROOTFS_TAR is not set
++BR2_PACKAGE_HOST_DOSFSTOOLS=y
++BR2_PACKAGE_HOST_GENIMAGE=y
++BR2_PACKAGE_HOST_KMOD_XZ=y
++BR2_PACKAGE_HOST_MTOOLS=y
++BR2_PACKAGE_ENVGUARD=y
+diff --git a/package/Config.in b/package/Config.in
+index b48c6be..ee03ab9 100644
+--- a/package/Config.in
++++ b/package/Config.in
+@@ -1,6 +1,7 @@
+ menu "Target packages"
+ 
+ 	source "package/busybox/Config.in"
++	source "package/envguard/Config.in"
+ 	source "package/skeleton/Config.in"
+ 	source "package/skeleton-custom/Config.in"
+ 	source "package/skeleton-init-common/Config.in"
+diff --git b/package/envguard/Config.in b/package/envguard/Config.in
+new file mode 100644
+index 0000000..2c9a1ce
+--- /dev/null
++++ b/package/envguard/Config.in
+@@ -0,0 +1,14 @@
++config BR2_PACKAGE_ENVGUARD
++	bool "envguard"
++	depends on BR2_TOOLCHAIN_HAS_THREADS
++	depends on BR2_TOOLCHAIN_HEADERS_AT_LEAST_5_10 # libgpiod2
++	depends on !BR2_PACKAGE_LIBGPIOD # libgpiod2 replaces libgpiod (1.x)
++	select BR2_PACKAGE_LIBGPIOD2
++	help
++	  EnvGuard: temperature (BME280) and flame alarm daemon
++	  (envmond) with LED, buzzer and mute button. Events are
++	  logged with syslog() and handled by rsyslog.
++	  Needs libgpiod >= 2.0 (Buildroot package "libgpiod2").
++
++comment "envguard needs a toolchain w/ threads, headers >= 5.10"
++	depends on !BR2_TOOLCHAIN_HAS_THREADS || !BR2_TOOLCHAIN_HEADERS_AT_LEAST_5_10
+diff --git b/package/envguard/envguard.mk b/package/envguard/envguard.mk
+new file mode 100644
+index 0000000..ddc8305
+--- /dev/null
++++ b/package/envguard/envguard.mk
+@@ -0,0 +1,19 @@
++ENVGUARD_VERSION = 2.1
++# the EnvGuard project directory (with Makefile, src/, include/); override with
++#   make ENVGUARD_SRC_DIR=/path/to/envguard
++ENVGUARD_SRC_DIR ?= $(HOME)/eg/envguard
++ENVGUARD_SITE = $(ENVGUARD_SRC_DIR)
++ENVGUARD_SITE_METHOD = local
++ENVGUARD_DEPENDENCIES = libgpiod2
++
++define ENVGUARD_BUILD_CMDS
++	# "clean" first: an x86 envmond built on the PC in the source tree must
++	# never be installed on the Pi
++	$(MAKE) $(TARGET_CONFIGURE_OPTS) -C $(@D) clean all
++endef
++
++define ENVGUARD_INSTALL_TARGET_CMDS
++	$(INSTALL) -D -m 0755 $(@D)/envmond $(TARGET_DIR)/usr/bin/envmond
++endef
++
++$(eval $(generic-package))
