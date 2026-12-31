@@ -4,7 +4,7 @@
 
 This repository holds the Buildroot changes of the EnvGuard final project as one patch.
 The project itself (source code, external tree, documentation, test results):
-**https://github.com/sally7118/Envguard-final-project-**
+**https://github.com/sally7118/Envguard-final-project**
 
 ## Source of the patch
 * Made against the Buildroot tree given in the course: **`rpi-buildroot-2026.08` (Buildroot 2026.08)**.
