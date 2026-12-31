@@ -178,10 +178,10 @@ index 0000000..69be0c6
 +}
 diff --git b/board/envguard/rootfs_overlay/etc/monitrc b/board/envguard/rootfs_overlay/etc/monitrc
 new file mode 100644
-index 0000000..46d1eb8
+index 0000000..2225b15
 --- /dev/null
 +++ b/board/envguard/rootfs_overlay/etc/monitrc
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,22 @@
 +# /etc/monitrc - EnvGuard: monit watches envmond and starts it again if it dies.
 +# Must be mode 0600 (monit refuses a wider control file): set by board/envguard/post-build.sh.
 +set daemon 5                        # check every 5 s
@@ -198,6 +198,12 @@ index 0000000..46d1eb8
 +    stop program  = "/etc/init.d/S90envguard stop"
 +    # envmond exits at once if it cannot get its GPIO lines: do not restart it forever
 +    if 5 restarts within 5 cycles then unmonitor
++
++# hang detection: envmond writes a SAMPLE line every 60 s (-p 30), so a log that has not changed
++# for 2 minutes means envmond is alive but stuck. SIGKILL works also on a stopped process;
++# the "check process" above then starts it again within 5 s.
++check file envguard_log with path /var/log/envguard.log
++    if timestamp > 2 minutes then exec "/bin/sh -c 'kill -9 `cat /var/run/envmond.pid`'"
 diff --git b/board/envguard/rootfs_overlay/etc/network/interfaces b/board/envguard/rootfs_overlay/etc/network/interfaces
 new file mode 100644
 index 0000000..b75d2b5
